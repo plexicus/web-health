@@ -1,0 +1,100 @@
+name: Health Check
+
+on:
+  # Nightly at 02:00 UTC.
+  schedule:
+    - cron: '0 2 * * *'
+  # Weekly deep run including accessibility (Sunday 03:00 UTC).
+  workflow_dispatch:
+    inputs:
+      with_a11y:
+        description: 'Run Playwright + axe accessibility scan (slow)'
+        type: boolean
+        default: false
+      target:
+        description: 'Target URL'
+        type: string
+        default: 'https://www.plexicus.ai'
+  # Triggered after every web-new deploy via `gh api -X POST /repos/plexicus/web-health/dispatches`.
+  repository_dispatch:
+    types: [web-new-deployed]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  health:
+    name: Run health checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile || bun install
+
+      - name: Install Playwright browsers
+        # Only when accessibility is requested — keeps regular nightly fast.
+        if: github.event.inputs.with_a11y == 'true' || github.event_name == 'schedule' && github.event.schedule == '0 3 * * 0'
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run health check
+        id: check
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          TARGET="${{ github.event.inputs.target || 'https://www.plexicus.ai' }}"
+          A11Y_FLAG=""
+          if [ "${{ github.event.inputs.with_a11y }}" = "true" ]; then
+            A11Y_FLAG="--with-a11y"
+          fi
+          # Weekly Sunday run also enables a11y.
+          if [ "${{ github.event.schedule }}" = "0 3 * * 0" ]; then
+            A11Y_FLAG="--with-a11y"
+          fi
+          bun run check \
+            --target="$TARGET" \
+            $A11Y_FLAG \
+            --json-out=reports/latest.json \
+            --md-out=reports/latest.md
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-report-${{ github.run_number }}
+          path: reports/
+          retention-days: 30
+
+      - name: Open / update / close GitHub issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Find an existing open "Health regression" issue (we keep only one).
+          EXISTING=$(gh issue list --label 'health-regression' --state open --json number --jq '.[0].number' || echo '')
+          if [ "${{ steps.check.outcome }}" = "failure" ]; then
+            BODY=$(cat reports/latest.md)
+            if [ -n "$EXISTING" ]; then
+              gh issue edit "$EXISTING" --body "$BODY"
+              gh issue comment "$EXISTING" --body "Latest run ($(date -u +%Y-%m-%dT%H:%M:%SZ)) still failing — see updated body."
+            else
+              gh issue create \
+                --title "🚨 Health regression — $(date -u +%Y-%m-%d)" \
+                --label 'health-regression' \
+                --body "$BODY"
+            fi
+          elif [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" --comment "Health checks passing again on $(date -u +%Y-%m-%dT%H:%M:%SZ). Auto-closing."
+          fi
+
+      - name: Fail the workflow on regression
+        if: steps.check.outcome == 'failure'
+        run: exit 1

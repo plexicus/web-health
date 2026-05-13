@@ -1,0 +1,36 @@
+{
+  "name": "@plexicus/web-health",
+  "version": "0.1.0",
+  "description": "Continuous health + SEO regression monitor for plexicus.ai (and the GitHub Pages staging site).",
+  "type": "module",
+  "bin": {
+    "web-health": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "bun run src/index.ts check",
+    "snapshot": "bun run src/index.ts snapshot",
+    "lint": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "cheerio": "^1.0.0",
+    "chalk": "^5.3.0",
+    "commander": "^12.1.0",
+    "fast-xml-parser": "^4.5.0",
+    "p-limit": "^6.2.0",
+    "playwright": "^1.49.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/plexicus/web-health.git"
+  },
+  "license": "MIT"
+}

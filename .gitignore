@@ -1,0 +1,14 @@
+.bun/
+dist/
+*.log
+
+# Per-run reports (the latest is symlinked / GH Actions uploads as artifact).
+reports/
+!reports/.gitkeep
+
+# Playwright browser binaries — installed on-demand in CI.
+.cache/playwright
+
+# OS
+.DS_Store
+node_modules/
