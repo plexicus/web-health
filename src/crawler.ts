@@ -10,11 +10,22 @@ const USER_AGENT = 'plexicus-web-health/0.1 (+https://github.com/plexicus/web-he
 
 interface FetchOptions {
   method?: 'HEAD' | 'GET';
-  /** Skip the HEAD request even if `method === 'HEAD'` — some servers return wrong status for HEAD. */
+  /**
+   * When `method === 'HEAD'` and the server returns 405 (Method Not Allowed)
+   * or 403 (Forbidden — Twitter/X, Reddit, and other anti-scraper sites do
+   * this), automatically retry the same URL with GET. Default: true. Pass
+   * `false` to disable and get the raw HEAD status (rarely useful).
+   *
+   * Without this fallback, the external-links checker reports false-positive
+   * "broken" warnings for every URL that legitimately rejects HEAD requests.
+   */
   fallbackToGetOnHeadFailure?: boolean;
   timeoutMs?: number;
   retries?: number;
 }
+
+/** Status codes that frequently mean "HEAD isn't supported here, try GET." */
+const HEAD_FALLBACK_STATUSES = new Set([403, 405, 501]);
 
 /**
  * Manually follow redirects so we can log every hop (Fetch's `redirect: 'follow'`
@@ -60,6 +71,22 @@ export async function fetchUrl(url: string, opts: FetchOptions = {}): Promise<Fe
       }
 
       if (!res) throw new Error('No response after 8 hops');
+
+      // HEAD-not-supported fallback. Many production endpoints (form POST
+      // routes, anti-scraper services, edge proxies) refuse HEAD with 405
+      // or 403 but answer 200 to GET. Without this retry the external-links
+      // checker drowns in false-positive warnings.
+      if (
+        method === 'HEAD' &&
+        opts.fallbackToGetOnHeadFailure !== false &&
+        HEAD_FALLBACK_STATUSES.has(res.status)
+      ) {
+        return fetchUrl(url, {
+          ...opts,
+          method: 'GET',
+          fallbackToGetOnHeadFailure: false, // prevent loop
+        });
+      }
 
       const body = method === 'HEAD' ? '' : await res.text();
       const headers: Record<string, string> = {};

@@ -87,8 +87,25 @@ program
       console.error(chalk.red(`Failed to load sitemap from ${sitemapUrl}: ${e.message}`));
       process.exit(2);
     });
-    const allUrls = await expandSitemapIndex(sitemapXml);
-    console.log(chalk.gray(`Sitemap: ${allUrls.length} URLs.`));
+    const rawUrls = await expandSitemapIndex(sitemapXml);
+
+    // The site's sitemap may announce URLs with a DIFFERENT hostname than
+    // the one we're testing (e.g. it sets `site: 'https://new-web.plexicus.ai'`
+    // in astro.config.mjs even though traffic flows through www.plexicus.ai).
+    // Normalize every URL to the target host before running downstream
+    // checks — this ensures `status`, `redirects`, and `security-headers`
+    // all hit the actual production host, AND it makes `sitemap-diff`
+    // comparable against the reference snapshot.
+    //
+    // URLs on unrelated subdomains (app.plexicus.ai, blog.plexicus.ai, etc.)
+    // are dropped — they're separate applications, not part of the
+    // marketing-site SEO surface this tool monitors.
+    const targetUrl = new URL(target);
+    const allUrls = rawUrls
+      .map((u) => normalizeToTarget(u, targetUrl))
+      .filter((u): u is string => u !== null);
+    const dropped = rawUrls.length - allUrls.length;
+    console.log(chalk.gray(`Sitemap: ${allUrls.length} URLs${dropped ? ` (dropped ${dropped} off-site)` : ''}.`));
 
     // Phase 2 — status check on every sitemap URL. Most subsequent checkers
     // reuse these responses to avoid re-fetching.
@@ -116,7 +133,7 @@ program
 
     if (want.includes('sitemap-diff')) {
       console.log(chalk.gray('→ sitemap-diff…'));
-      results.push(await runSitemapDiff(allUrls));
+      results.push(await runSitemapDiff(allUrls, target));
     }
     if (want.includes('redirects') && statusResult) {
       console.log(chalk.gray('→ redirects…'));
@@ -140,7 +157,13 @@ program
     }
     if (want.includes('security-headers')) {
       console.log(chalk.gray('→ security-headers…'));
-      const homepage = (statusResult?.responses ?? priorityResponses).find((r) => r.url === target + '/' || r.url === target);
+      // Find the homepage by pathname rather than full-URL prefix match.
+      // After Phase 1's URL normalization all URLs already use the target
+      // host, but the find-by-pathname approach is also robust against
+      // protocol differences (http vs https) and trailing-slash variants.
+      const homepage = (statusResult?.responses ?? priorityResponses).find((r) => {
+        try { return new URL(r.url).pathname === '/'; } catch { return false; }
+      });
       results.push(runSecurityHeadersCheck(homepage));
     }
     if (want.includes('accessibility')) {
@@ -201,4 +224,31 @@ function omitResponses<T extends CheckerResult & { responses?: unknown }>(r: T):
   const { responses: _omit, ...rest } = r as any;
   void _omit;
   return rest;
+}
+
+/**
+ * Treat www / new-web / staging / preview subdomains as the same site for
+ * host-comparison purposes. Returns the apex (`plexicus.ai`) for any of those.
+ */
+function stripStagingPrefix(host: string): string {
+  return host.replace(/^(www|new-web|staging|preview)\./, '');
+}
+
+/**
+ * Rewrite a URL so its host/protocol matches the target. Returns null if the
+ * URL belongs to a different application (e.g. `app.plexicus.ai`) or a host
+ * that doesn't share the target's apex domain — those aren't part of the
+ * marketing-site SEO surface this tool monitors.
+ */
+export function normalizeToTarget(rawUrl: string, target: URL): string | null {
+  let u: URL;
+  try { u = new URL(rawUrl); } catch { return null; }
+  // Different apex (e.g. user has external links in their sitemap somehow) — drop.
+  if (stripStagingPrefix(u.hostname) !== stripStagingPrefix(target.hostname)) return null;
+  // app.plexicus.ai etc — separate apps, not the marketing site.
+  if (u.hostname.startsWith('app.') || u.hostname.startsWith('docs.') || u.hostname.startsWith('api.')) return null;
+  u.protocol = target.protocol;
+  u.hostname = target.hostname;
+  u.port = target.port;
+  return u.toString();
 }
