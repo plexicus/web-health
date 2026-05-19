@@ -73,6 +73,26 @@ jobs:
           path: reports/
           retention-days: 30
 
+      - name: Ensure health-regression label exists
+        # The issue-management step below tags issues with `health-regression`
+        # so `gh issue list --label 'health-regression'` can find the canonical
+        # open issue on subsequent runs (we update one issue rather than
+        # spawning a new one every night). If the label doesn't exist yet,
+        # `gh issue create --label ...` aborts with "could not add label:
+        # ... not found" and the workflow dies before the actual report
+        # makes it anywhere — which is exactly what was happening every
+        # night since 2026-05-14. Creating the label here is idempotent;
+        # the `|| true` swallows the "already exists" error on every
+        # subsequent run.
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create 'health-regression' \
+            --description 'Auto-filed by the web-health workflow when production health checks regress.' \
+            --color 'd93f0b' \
+            || true
+
       - name: Open / update / close GitHub issue
         if: always()
         env:
@@ -81,7 +101,7 @@ jobs:
           # Find an existing open "Health regression" issue (we keep only one).
           EXISTING=$(gh issue list --label 'health-regression' --state open --json number --jq '.[0].number' || echo '')
           if [ "${{ steps.check.outcome }}" = "failure" ]; then
-            BODY=$(cat reports/latest.md)
+            BODY=$(cat reports/latest.md 2>/dev/null || echo 'Health check failed to produce a report — see the workflow logs.')
             if [ -n "$EXISTING" ]; then
               gh issue edit "$EXISTING" --body "$BODY"
               gh issue comment "$EXISTING" --body "Latest run ($(date -u +%Y-%m-%dT%H:%M:%SZ)) still failing — see updated body."
